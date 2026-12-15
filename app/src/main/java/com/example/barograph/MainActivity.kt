@@ -4,6 +4,8 @@ import android.app.*
 import android.os.*
 import android.content.*
 import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.net.Uri
 import android.view.*
 import android.widget.*
@@ -11,6 +13,9 @@ import org.json.*
 import java.net.*
 import java.io.File
 import java.util.concurrent.Executors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 
 data class Sample(val ts: Long, val pressure: Float, val temp: Float?, val humidity: Float?)
@@ -79,22 +84,7 @@ class MainActivity : Activity() {
     private fun render() {
         body.removeAllViews()
         when (page) {
-            "Обзор" -> {
-                val p = current.optDouble("pressure", Double.NaN)
-                card("Атмосферное давление", if (p.isNaN()) "Нет данных" else "%.2f мм рт. ст.".format(p),
-                    current.optString("state", ""))
-                val t = current.optDouble("temperature", Double.NaN)
-                val h = current.optDouble("humidity", Double.NaN)
-                card("Температура", if (t.isNaN()) "—" else "%.1f °C".format(t))
-                card("Влажность", if (h.isNaN()) "Нет датчика / данных" else "%.1f %%".format(h))
-                val rate = current.optDouble("trend_mmhg_h", Double.NaN)
-                card("Тренд давления", if (rate.isNaN()) "Недостаточно данных" else "%+.2f мм рт. ст./ч".format(rate))
-                heading("История давления")
-                body.addView(PressureChart(this, samples), LinearLayout.LayoutParams(-1, 230))
-                button("Измерить сейчас") { api("/api/measure?store=1", "POST") { refreshAll() } }
-                button("Обновить") { refreshAll() }
-                button("Открыть веб-интерфейс ESP32") { openWeb() }
-            }
+            "Обзор" -> dashboard()
             "История" -> {
                 heading("Период")
                 val labels = listOf("30 минут", "3 часа", "6 часов", "12 часов", "24 часа", "72 часа")
@@ -145,6 +135,126 @@ class MainActivity : Activity() {
             }
             "Настройки" -> settingsPage()
         }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radius: Int = 18): GradientDrawable =
+        GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+
+    private fun dashboard() {
+        val p = current.optDouble("pressure", Double.NaN)
+        val t = current.optDouble("temperature", Double.NaN)
+        val h = current.optDouble("humidity", Double.NaN)
+        val rate = current.optDouble("trend_mmhg_h", Double.NaN)
+        val pressureText = if (p.isNaN()) "— — —" else "%.2f".format(p)
+        val state = current.optString("state", "ОЖИДАНИЕ ДАННЫХ")
+        val stamp = current.optLong("timestamp", 0L)
+        val updated = if (stamp > 0) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(stamp * 1000)) else "нет данных"
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = rounded(0xFF1B303B.toInt(), 22)
+        }
+        hero.addView(TextView(this).apply {
+            text = "АТМОСФЕРНОЕ ДАВЛЕНИЕ"
+            textSize = 11f; letterSpacing = .13f
+            setTextColor(0xFF9FB8C2.toInt())
+        })
+        hero.addView(TextView(this).apply {
+            text = pressureText
+            textSize = 48f; setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFF2F7F8.toInt())
+            setPadding(0, dp(8), 0, 0)
+        })
+        hero.addView(TextView(this).apply {
+            text = if (p.isNaN()) "мм рт. ст." else "мм рт. ст.   •   $state"
+            textSize = 13f; setTextColor(0xFF55C7B5.toInt())
+        })
+        hero.addView(TextView(this).apply {
+            text = "Последнее обновление: $updated"
+            textSize = 11f; setTextColor(0xFF8FA3AD.toInt())
+            setPadding(0, dp(12), 0, 0)
+        })
+        body.addView(hero, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(14), dp(10), dp(14), dp(10))
+        })
+
+        val metrics = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun metric(title: String, value: String, unit: String): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(14), dp(10), dp(14))
+                background = rounded(0xFF1B2A35.toInt(), 18)
+                addView(TextView(this@MainActivity).apply {
+                    text = title.uppercase(); textSize = 10f
+                    setTextColor(0xFF8FA3AD.toInt())
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = value; textSize = 25f; setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(0xFFEAF2F5.toInt())
+                    setPadding(0, dp(7), 0, 0)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = unit; textSize = 11f; setTextColor(0xFF55C7B5.toInt())
+                })
+            }
+        }
+        metrics.addView(metric("Температура", if (t.isNaN()) "—" else "%.1f".format(t), "°C"),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(14), 0, dp(5), dp(6)) })
+        metrics.addView(metric("Влажность", if (h.isNaN()) "—" else "%.1f".format(h), "%"),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(5), 0, dp(14), dp(6)) })
+        body.addView(metrics)
+
+        val trend = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = rounded(0xFF1B2A35.toInt(), 16)
+        }
+        val direction = when {
+            rate.isNaN() -> "—"
+            rate > 0.03 -> "↗"
+            rate < -0.03 -> "↘"
+            else -> "→"
+        }
+        trend.addView(TextView(this).apply {
+            text = direction; textSize = 28f
+            setTextColor(0xFF55C7B5.toInt())
+            setPadding(0, 0, dp(12), 0)
+        })
+        val trendText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        trendText.addView(TextView(this).apply {
+            text = "ТРЕНД ДАВЛЕНИЯ"; textSize = 10f
+            setTextColor(0xFF8FA3AD.toInt())
+        })
+        trendText.addView(TextView(this).apply {
+            text = if (rate.isNaN()) "Недостаточно данных" else "%+.2f мм рт. ст. / ч".format(rate)
+            textSize = 15f; setTextColor(0xFFEAF2F5.toInt())
+            setPadding(0, dp(3), 0, 0)
+        })
+        trend.addView(trendText)
+        body.addView(trend, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(14), dp(5), dp(14), dp(12))
+        })
+
+        val chartPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(8))
+            background = rounded(0xFF1B2A35.toInt(), 18)
+        }
+        chartPanel.addView(TextView(this).apply {
+            text = "ИСТОРИЯ ДАВЛЕНИЯ"; textSize = 11f; letterSpacing = .08f
+            setTextColor(0xFF9FB2BC.toInt())
+        })
+        chartPanel.addView(PressureChart(this, samples), LinearLayout.LayoutParams(-1, dp(190)))
+        body.addView(chartPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(14), dp(2), dp(14), dp(10))
+        })
+        button("Измерить сейчас") { api("/api/measure?store=1", "POST") { refreshAll() } }
+        button("Обновить данные") { refreshAll() }
+        button("Открыть веб-интерфейс ESP32") { openWeb() }
     }
 
     private fun settingsPage() {
